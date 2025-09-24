@@ -1,0 +1,68 @@
+const { Client, GatewayIntentBits } = require('discord.js');
+const sqlite3 = require('sqlite3').verbose();
+const schedule = require('node-schedule');
+require('dotenv').config();
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent
+  ]
+});
+
+const db = new sqlite3.Database('./confessions.db');
+db.run(`CREATE TABLE IF NOT EXISTS confessions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id TEXT,
+  message TEXT,
+  post_time TEXT
+)`);
+
+client.once('ready', () => {
+  console.log(`✅ Logged in as ${client.user.tag}`);
+  db.each("SELECT * FROM confessions", (err, row) => {
+    if (!err) {
+      const postTime = new Date(row.post_time);
+      if (postTime > new Date()) {
+        schedule.scheduleJob(postTime, () => {
+          const channel = client.channels.cache.get(row.channel_id);
+          if (channel) channel.send(`🕵️ Anonymous Confession:\n${row.message}`);
+          db.run("DELETE FROM confessions WHERE id = ?", row.id);
+        });
+      }
+    }
+  });
+});
+
+client.on('messageCreate', message => {
+  if (message.content.startsWith('/confess')) {
+    const timeMatch = message.content.match(/time="([^"]+)"/);
+    const msgMatch = message.content.match(/message="([^"]+)"/);
+    if (!timeMatch || !msgMatch) {
+      message.reply("❌ Format error. Use: /confess time=\"YYYY-MM-DD HH:MM\" message=\"your message\"");
+      return;
+    }
+
+    const postTime = new Date(timeMatch[1]);
+    if (postTime < new Date()) {
+      message.reply("⏰ That time is in the past. Try again.");
+      return;
+    }
+
+    db.run("INSERT INTO confessions (channel_id, message, post_time) VALUES (?, ?, ?)",
+      [message.channel.id, msgMatch[1], postTime.toISOString()], function(err) {
+        if (!err) {
+          schedule.scheduleJob(postTime, () => {
+            message.channel.send(`🕵️ Anonymous Confession:\n${msgMatch[1]}`);
+            db.run("DELETE FROM confessions WHERE id = ?", this.lastID);
+          });
+          message.reply(`✅ Your confession is scheduled for ${postTime.toLocaleString()}.`);
+        } else {
+          message.reply("⚠️ Something went wrong.");
+        }
+      });
+  }
+});
+
+client.login(process.env.BOT_TOKEN);
